@@ -32,6 +32,71 @@ def _expand_impact_wildcards(text, seed):
     return wildcards.process(text=_clean(text), seed=int(seed))
 
 
+def expand_dynamic_tail_items(
+    records_json,
+    dynamic_prompt_template,
+    dynamic_count,
+    dynamic_seed,
+    seed_mode,
+    avoid_duplicates,
+    run_mode,
+):
+    """Resolve enabled scenario records and Impact wildcard tail items in order."""
+    state = _parse_json(records_json, {})
+    records = state.get("records", []) if isinstance(state, dict) else []
+    items = []
+
+    if run_mode in ("scenario then dynamic", "scenario only"):
+        for index, record in enumerate(records):
+            if not isinstance(record, dict) or not record.get("enabled", True):
+                continue
+            record_prompt = _clean(record.get("prompt"))
+            if not record_prompt:
+                continue
+            items.append(
+                {
+                    "id": str(record.get("id") or f"scenario-{index + 1}"),
+                    "title": _clean(record.get("title")) or f"List Item {index + 1:03d}",
+                    "prompt": record_prompt,
+                    "source": "scenario",
+                }
+            )
+
+    if run_mode in ("scenario then dynamic", "dynamic only"):
+        template = _clean(dynamic_prompt_template)
+        requested = max(0, int(dynamic_count))
+        seen = set()
+        dynamic_items = []
+        next_increment = 0
+        max_attempts = max(requested * 20, requested, 1)
+        attempts = 0
+
+        while template and len(dynamic_items) < requested and attempts < max_attempts:
+            seed = int(dynamic_seed)
+            if seed_mode == "increment" or avoid_duplicates:
+                seed += next_increment
+            expanded = _clean(_expand_impact_wildcards(template, seed))
+            next_increment += 1
+            attempts += 1
+
+            if avoid_duplicates and expanded in seen:
+                continue
+            seen.add(expanded)
+            dynamic_index = len(dynamic_items) + 1
+            dynamic_items.append(
+                {
+                    "id": f"dynamic-{dynamic_index}",
+                    "title": f"Dynamic #{dynamic_index:03d}",
+                    "prompt": expanded,
+                    "source": "dynamic",
+                }
+            )
+
+        items.extend(dynamic_items)
+
+    return items
+
+
 
 class OPTSequentialPromptList:
     """Encode one ordered conditioning item per enabled GUI record."""
@@ -240,44 +305,19 @@ class OPTSequentialPromptListDynamicTail:
         prefix_prompt="",
         suffix_prompt="",
     ):
-        state = _parse_json(records_json, {})
-        records = state.get("records", []) if isinstance(state, dict) else []
-        prompts = []
-
-        if run_mode in ("scenario then dynamic", "scenario only"):
-            prompts.extend(
-                _join_prompt(prefix_prompt, record.get("prompt"), suffix_prompt)
-                for record in records
-                if isinstance(record, dict)
-                and record.get("enabled", True)
-                and _clean(record.get("prompt"))
-            )
-
-        if run_mode in ("scenario then dynamic", "dynamic only"):
-            template = _clean(dynamic_prompt_template)
-            requested = max(0, int(dynamic_count))
-            seen = set()
-            dynamic_prompts = []
-            next_increment = 0
-            max_attempts = max(requested * 20, requested, 1)
-            attempts = 0
-
-            while template and len(dynamic_prompts) < requested and attempts < max_attempts:
-                seed = int(dynamic_seed)
-                if seed_mode == "increment" or avoid_duplicates:
-                    seed += next_increment
-                expanded = _clean(_expand_impact_wildcards(template, seed))
-                next_increment += 1
-                attempts += 1
-
-                if avoid_duplicates and expanded in seen:
-                    continue
-                seen.add(expanded)
-                dynamic_prompts.append(
-                    _join_prompt(prefix_prompt, expanded, suffix_prompt)
-                )
-
-            prompts.extend(dynamic_prompts)
+        items = expand_dynamic_tail_items(
+            records_json=records_json,
+            dynamic_prompt_template=dynamic_prompt_template,
+            dynamic_count=dynamic_count,
+            dynamic_seed=dynamic_seed,
+            seed_mode=seed_mode,
+            avoid_duplicates=avoid_duplicates,
+            run_mode=run_mode,
+        )
+        prompts = [
+            _join_prompt(prefix_prompt, item["prompt"], suffix_prompt)
+            for item in items
+        ]
 
         if not prompts:
             prompts = [_join_prompt(prefix_prompt, suffix_prompt)]

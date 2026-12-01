@@ -3,6 +3,7 @@ from pathlib import Path
 from aiohttp import web
 from server import PromptServer
 
+from .nodes import expand_dynamic_tail_items
 from .storage import atomic_write_json, read_json, safe_name
 
 
@@ -65,3 +66,25 @@ def register_routes():
         payload = {"version": 1, "records": records}
         atomic_write_json(_data_root() / "lists" / name, payload)
         return web.json_response({**payload, "file_name": name})
+
+    @routes.post("/kemmy-sequential-prompt-list/expand-dynamic-tail")
+    async def expand_dynamic_tail(request):
+        try:
+            data = await request.json()
+        except Exception as error:
+            raise web.HTTPBadRequest(text="request body must be valid JSON") from error
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(text="request body must be a JSON object")
+        try:
+            items = expand_dynamic_tail_items(
+                records_json=data.get("records_json", "{}"),
+                dynamic_prompt_template=data.get("dynamic_prompt_template", ""),
+                dynamic_count=data.get("dynamic_count", 0),
+                dynamic_seed=data.get("dynamic_seed", 0),
+                seed_mode=data.get("seed_mode", "increment"),
+                avoid_duplicates=bool(data.get("avoid_duplicates", True)),
+                run_mode=data.get("run_mode", "scenario then dynamic"),
+            )
+        except (RuntimeError, TypeError, ValueError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        return web.json_response({"items": items})

@@ -10,6 +10,7 @@ from nodes import (
     OPTSequentialPromptList,
     OPTSequentialPromptListDynamicTail,
     OPTSequentialPromptListString,
+    expand_dynamic_tail_items,
 )
 
 
@@ -126,6 +127,58 @@ class SequentialPromptListTests(unittest.TestCase):
         )
         self.assertEqual(result[0], ["same", "different"])
         self.assertEqual([call.args[1] for call in expand.call_args_list], [10, 11, 12])
+
+    @patch("nodes._expand_impact_wildcards")
+    def test_expand_dynamic_tail_items_preserves_metadata_and_order(self, expand):
+        expand.side_effect = lambda text, seed: f"wild {seed}"
+        state = {
+            "version": 1,
+            "queue_mode": "per_item",
+            "floating_progress": True,
+            "records": [
+                {"id": "rec-1", "enabled": True, "title": "Opening", "prompt": "morning walk"},
+                {"id": "rec-2", "enabled": False, "title": "Disabled", "prompt": "skip"},
+                {"id": "rec-3", "enabled": True, "title": "", "prompt": "sunset"},
+            ],
+        }
+        items = expand_dynamic_tail_items(
+            json.dumps(state),
+            "__pose__",
+            2,
+            50,
+            "increment",
+            True,
+            "scenario then dynamic",
+        )
+        self.assertEqual(
+            items,
+            [
+                {"id": "rec-1", "title": "Opening", "prompt": "morning walk", "source": "scenario"},
+                {"id": "rec-3", "title": "List Item 003", "prompt": "sunset", "source": "scenario"},
+                {"id": "dynamic-1", "title": "Dynamic #001", "prompt": "wild 50", "source": "dynamic"},
+                {"id": "dynamic-2", "title": "Dynamic #002", "prompt": "wild 51", "source": "dynamic"},
+            ],
+        )
+
+    def test_extra_ui_fields_in_records_json_do_not_break_nodes(self):
+        state = {
+            "version": 1,
+            "queue_mode": "per_item",
+            "floating_progress": True,
+            "records": [{"id": "1", "enabled": True, "title": "A", "prompt": "scene A"}],
+        }
+        cond_result = OPTSequentialPromptList().build(
+            self.FakeClip(), json.dumps(state), "pre", "suf"
+        )
+        str_result = OPTSequentialPromptListString().build(
+            json.dumps(state), "pre", "suf"
+        )
+        tail_result = OPTSequentialPromptListDynamicTail().build(
+            json.dumps(state), "__pose__", 3, 0, "increment", True, "scenario only", "pre", "suf"
+        )
+        self.assertEqual(cond_result[0], [[["conditioning", "pre\nscene A\nsuf"]]])
+        self.assertEqual(str_result[0], ["pre\nscene A\nsuf"])
+        self.assertEqual(tail_result[0], ["pre\nscene A\nsuf"])
 
 if __name__ == "__main__":
     unittest.main()
